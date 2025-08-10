@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Word Translator (DeepLX) - Μεγάλα Αρχεία</title>
+<style>
+  body { font-family: Arial, sans-serif; background:#f4f4f4; padding:20px; text-align:center; }
+  .container { background:white; max-width:600px; margin:auto; padding:20px; border-radius:10px; }
+  input, select, button { margin:10px; padding:10px; font-size:16px; }
+  #status { margin-top:15px; font-weight:bold; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.7.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/docx/8.5.0/docx.min.js"></script>
+</head>
+<body>
+<div class="container">
+  <h1>AI Word Translator (DeepLX)</h1>
+  <input type="file" id="upload" accept=".docx" /><br />
+  <label>Από γλώσσα:</label>
+  <select id="sourceLang">
+    <option value="auto">Αυτόματο</option>
+    <option value="en">Αγγλικά</option>
+    <option value="el">Ελληνικά</option>
+    <option value="fr">Γαλλικά</option>
+    <option value="de">Γερμανικά</option>
+  </select><br />
+  <label>Σε γλώσσα:</label>
+  <select id="targetLang">
+    <option value="en">Αγγλικά</option>
+    <option value="el">Ελληνικά</option>
+    <option value="fr">Γαλλικά</option>
+    <option value="de">Γερμανικά</option>
+  </select><br />
+  <button onclick="translateDoc()">Μετάφραση & Λήψη</button>
+  <p id="status"></p>
+</div>
+
+<script>
+async function translateText(text, from, to) {
+  const res = await fetch("https://deeplx.vercel.app/translate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: text, source_lang: from, target_lang: to }),
+  });
+  if (!res.ok) throw new Error("API Error: " + res.status);
+  const data = await res.json();
+  return data.data || text;
+}
+
+function splitText(text, maxLen = 1000) {
+  const parts = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = start + maxLen;
+    if (end >= text.length) {
+      parts.push(text.slice(start));
+      break;
+    }
+    // Προσπάθησε να κόψεις σε κενό για να μην κόψεις λέξη
+    let spaceIdx = text.lastIndexOf(" ", end);
+    if (spaceIdx <= start) spaceIdx = end;
+    parts.push(text.slice(start, spaceIdx));
+    start = spaceIdx + 1;
+  }
+  return parts;
+}
+
+async function translateDoc() {
+  const fileInput = document.getElementById("upload");
+  const sourceLang = document.getElementById("sourceLang").value;
+  const targetLang = document.getElementById("targetLang").value;
+  const statusEl = document.getElementById("status");
+
+  if (!fileInput.files[0]) {
+    alert("Επίλεξε ένα αρχείο Word (.docx)");
+    return;
+  }
+
+  statusEl.innerText = "Φόρτωση αρχείου...";
+  const arrayBuffer = await fileInput.files[0].arrayBuffer();
+  const zip = new JSZip();
+  const loaded = await zip.loadAsync(arrayBuffer);
+
+  // Βρες και διάβασε το document.xml (κύριο κείμενο)
+  let xml = "";
+  for (const [filename, file] of Object.entries(loaded.files)) {
+    if (filename.endsWith("document.xml")) {
+      xml = await file.async("string");
+      break;
+    }
+  }
+  if (!xml) {
+    statusEl.innerText = "Δεν βρέθηκε το κύριο έγγραφο (document.xml)";
+    return;
+  }
+
+  // Εξαγωγή κειμένου από το xml
+  const matches = xml.match(/<w:t[^>]*>(.*?)<\/w:t>/g);
+  if (!matches) {
+    statusEl.innerText = "Δεν βρέθηκε κείμενο στο έγγραφο.";
+    return;
+  }
+  let fullText = "";
+  matches.forEach((m) => {
+    fullText += m.replace(/<[^>]+>/g, "") + "\n";
+  });
+
+  // Κόψε σε κομμάτια για μετάφραση
+  const chunks = splitText(fullText, 1000);
+
+  statusEl.innerText = `Μετάφραση... 0 / ${chunks.length}`;
+
+  // Μετάφρασε κομμάτι-κομμάτι
+  let translatedChunks = [];
+  for (let i = 0; i < chunks.length; i++) {
+    try {
+      const translated = await translateText(chunks[i], sourceLang, targetLang);
+      translatedChunks.push(translated);
+    } catch (e) {
+      statusEl.innerText = "Σφάλμα μετάφρασης: " + e.message;
+      return;
+    }
+    statusEl.innerText = `Μετάφραση... ${i + 1} / ${chunks.length}`;
+    await new Promise((r) => setTimeout(r, 500)); // Μικρό delay για να μην πιέζουμε πολύ το API
+  }
+
+  statusEl.innerText = "Δημιουργία νέου Word...";
+
+  // Δημιουργία νέου εγγράφου με μεταφρασμένα κομμάτια ως παραγράφους
+  const doc = new window.docx.Document({
+    sections: [
+      {
+        properties: {},
+        children: translatedChunks.map((t) => new window.docx.Paragraph(t)),
+      },
+    ],
+  });
+
+  const blob = await window.docx.Packer.toBlob(doc);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "translated.docx";
+  link.click();
+
+  statusEl.innerText = "Ολοκληρώθηκε ✅";
+}
+</script>
+</body>
+</html>
